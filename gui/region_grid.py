@@ -1,4 +1,4 @@
-"""Visual preview of the DICOM slice with active spatial region highlight."""
+"""Visual preview of the full DICOM slice with the active overlapping Focus Lens frame."""
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
@@ -16,7 +16,7 @@ class RegionMapView(QWidget):
         self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.lbl)
 
-    def update_slice(self, image: np.ndarray, grid_size: int, active_row: int, active_col: int) -> None:
+    def update_slice(self, image: np.ndarray, bounds: tuple[int, int, int, int]) -> None:
         arr = np.asarray(image, dtype=np.float32)
         lo, hi = float(np.percentile(arr, 1)), float(np.percentile(arr, 99))
         norm = np.clip((arr - lo) / max(hi - lo, 1e-5), 0.0, 1.0)
@@ -27,20 +27,19 @@ class RegionMapView(QWidget):
             self.SIZE, self.SIZE, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
         )
 
-        painter = QPainter(pix)
+        y0, x0, y1, x1 = bounds
         pw, ph = pix.width(), pix.height()
-        painter.setPen(QPen(QColor(116, 216, 240, 110), 1))
-        for i in range(1, grid_size):
-            painter.drawLine(0, int(i * ph / grid_size), pw, int(i * ph / grid_size))
-            painter.drawLine(int(i * pw / grid_size), 0, int(i * pw / grid_size), ph)
+        sx = pw / float(max(w, 1))
+        sy = ph / float(max(h, 1))
+        rx = int(round(x0 * sx))
+        ry = int(round(y0 * sy))
+        rw = max(6, int(round((x1 - x0) * sx)))
+        rh = max(6, int(round((y1 - y0) * sy)))
 
-        x0 = int(active_col * pw / grid_size)
-        y0 = int(active_row * ph / grid_size)
-        rw = int((active_col + 1) * pw / grid_size) - x0
-        rh = int((active_row + 1) * ph / grid_size) - y0
-        painter.fillRect(x0, y0, rw, rh, QColor(34, 179, 209, 70))
+        painter = QPainter(pix)
+        painter.fillRect(rx, ry, rw, rh, QColor(34, 179, 209, 55))
         painter.setPen(QPen(QColor(116, 216, 240, 255), 3))
-        painter.drawRect(x0, y0, rw, rh)
+        painter.drawRect(rx, ry, rw, rh)
         painter.end()
 
         self.lbl.setPixmap(pix)
