@@ -152,7 +152,7 @@ class MainWindow(QMainWindow):
         right.addLayout(nav)
 
         btns = QGridLayout()
-        self.desc_btn = QPushButton(tr("🔊 قراءة وصف المنطقة (Enter)"))
+        self.desc_btn = QPushButton(tr("🔊 قراءة وصف المنطقة (D)"))
         self.desc_btn.clicked.connect(self.speak_current_region)
         self.play_btn = QPushButton(tr("⏸ تشغيل / إيقاف مؤقت (Space)"))
         self.play_btn.clicked.connect(self.speaker.replay_or_toggle)
@@ -194,8 +194,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Down), self, lambda: self.move_region(1, 0))
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self.move_region(0, 1 if is_arabic() else -1))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self.move_region(0, -1 if is_arabic() else 1))
-        QShortcut(QKeySequence(Qt.Key.Key_Return), self, self.speak_current_region)
-        QShortcut(QKeySequence(Qt.Key.Key_Enter), self, self.speak_current_region)
+        QShortcut(QKeySequence("D"), self, self.speak_current_region)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self.speaker.replay_or_toggle)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.speaker.stop)
         QShortcut(QKeySequence(Qt.Key.Key_PageUp), self, lambda: self.change_slice(-1))
@@ -363,7 +362,7 @@ class MainWindow(QMainWindow):
         text = (
             "Ctrl+O: فتح ملف DICOM أو ZIP\n"
             "↑ ↓ ← →: التحرك بين المناطق\n"
-            "Enter: وصف المنطقة الحالية\n"
+            "D: وصف المنطقة الحالية\n"
             "Space: تشغيل / إيقاف مؤقت\n"
             "Esc: إيقاف الصوت\n"
             "Page Up / Page Down: الشريحة السابقة / التالية\n"
@@ -376,7 +375,7 @@ class MainWindow(QMainWindow):
             if is_arabic()
             else "Ctrl+O: Open DICOM/ZIP\n"
             "Arrows: Move between regions\n"
-            "Enter: Describe current region\n"
+            "D: Describe current region\n"
             "Space: Play / Pause\n"
             "Esc: Stop audio\n"
             "Page Up / Down: Previous / Next slice\n"
