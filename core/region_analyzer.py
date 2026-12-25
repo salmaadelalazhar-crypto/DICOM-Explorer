@@ -135,17 +135,26 @@ def _ct_tissue_word(hu: float) -> str:
     return tr(_CT_NAMES[idx])
 
 
-def _ct_composition_text(patch: np.ndarray) -> str:
+def _ct_tissue_parts(patch: np.ndarray) -> list[tuple[str, float]]:
     total = float(patch.size) or 1.0
-    parts = [
+    return [
         (tr("هواء"), float(np.sum(patch < -200)) * 100.0 / total),
         (tr("دهون"), float(np.sum((patch >= -200) & (patch < -20))) * 100.0 / total),
         (tr("أنسجة رخوة"), float(np.sum((patch >= -20) & (patch < 100))) * 100.0 / total),
         (tr("عظم"), float(np.sum(patch >= 100)) * 100.0 / total),
     ]
+
+
+def _ct_dominant_tissue(patch: np.ndarray) -> str:
+    parts = _ct_tissue_parts(patch)
+    return max(parts, key=lambda item: item[1])[0]
+
+
+def _ct_composition_text(patch: np.ndarray) -> str:
+    parts = _ct_tissue_parts(patch)
     kept = [f"{pct:.0f}% {name}" for name, pct in parts if pct >= 3.0]
     sep = "، " if is_arabic() else ", "
-    return sep.join(kept) if kept else f"100% {_ct_tissue_word(float(np.mean(patch)))}"
+    return sep.join(kept) if kept else f"100% {_ct_dominant_tissue(patch)}"
 
 
 def _prepare_slice(rec: SliceRecord) -> tuple[np.ndarray, np.ndarray]:
@@ -250,7 +259,7 @@ def analyze_slice_regions(
                     "متوسط الكثافة {v0:.0f} وحدة هونسفيلد (يتراوح من {v1:.0f} إلى {v2:.0f}).",
                     v0=m, v1=p_min, v2=p_max,
                 ))
-                sentences.append(tr("النسيج الغالب: {v0}.", v0=_ct_tissue_word(m)))
+                sentences.append(tr("النسيج الغالب: {v0}.", v0=_ct_dominant_tissue(p)))
                 sentences.append(tr("التكوين: {v0}.", v0=_ct_composition_text(p)))
             else:
                 sentences.append(tr("إشارة {v0} نسبياً (أعلى من {v1:.0f}% من الشريحة).", v0=i_word, v1=pct_rank))
