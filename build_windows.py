@@ -18,6 +18,7 @@ args = [
     "--add-data=" + str(root / "desktop" / "translations.json") + ";desktop",
     "--copy-metadata=pydicom",
     "--hidden-import=pydicom.pixels.decoders.pylibjpeg",
+    "--hidden-import=scipy.ndimage",
     "--hidden-import=pyttsx3.drivers",
     "--hidden-import=pyttsx3.drivers.sapi5",
     "--hidden-import=pythoncom",

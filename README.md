@@ -1,17 +1,17 @@
 # DICOM Explorer
 
-تطبيق ويندوز خفيف وميسّر مبني بـ **PySide6 (Qt)** يعمل **محلياً بالكامل بدون إنترنت** لاستكشاف جميع أنواع صور الأشعة الطبية (`DICOM`) بالوصف المكاني المفصّل والصوت الفوري (`pyttsx3`).
+تطبيق ويندوز خفيف وميسّر مبني بـ **PySide6 (Qt)** يعمل **محلياً بالكامل بدون إنترنت** لاستكشاف جميع أنواع صور الأشعة الطبية (`DICOM`) بلغة بشرية وصفية ومكانية متقدمة عبر **`NumPy` + `SciPy`** والصوت الفوري (`pyttsx3`).
 
 ## المميزات الرئيسية
 - **يدعم جميع أنواع `DICOM` الصورية** (`CT`, `MRI`, `CR`, `DX`, `MG`, `US`, `PT`, `NM`, `XA`) ويرفض ملفات `DICOM` بدون صورة.
-- **تحليل عملي مخصّص لكل نوع:**
-  - **`CT`:** وحدات `HU` الحقيقية وتصنيف ونسب الأنسجة داخل كل منطقة.
-  - **`MRI`:** مقارنة نفس المنطقة عبر عدة سلاسل (`C`) مثل `T1` و`T2` و`FLAIR`.
-  - **`MG`:** مقارنة الثدي الأيمن بالأيسر عبر ملفات الأرشيف.
-  - **`US`:** تنعيم ضوضاء السونار (`Despeckle`) قبل تحليل التجانس والحواف.
-  - **`PET`/`NM`:** إبراز البؤر الساطعة الأعلى نشاطاً في الشريحة.
-- **استكشاف مكاني بـ 3 مستويات (`G`):** نظرة عامة (`9` مناطق)، متوسط (`25` منطقة)، دقيق (`64` منطقة) مع التنقل بالأسهم الأربعة.
-- **لغة تلقائية وخصوصية كاملة:** العربية على ويندوز العربي (`RTL`) والإنجليزية لغيره (`LTR`)، وبيانات المريض مخفية افتراضياً (`Alt+P`).
+- **عدسة فحص متداخلة (`50%` تداخل):** التنقل بالأسهم (`↑ ↓ ← →`) في 3 أحجام (`G`: نطاق واسع، نطاق متوسط، نطاق دقيق) دون قطع الأجسام عند حدود مربعات ثابتة، مع تثبيت موضع العدسة عند التنقل بين الشرائح (`Page Up` / `Page Down`).
+- **وصف فيزيائي وهندسي متقدم (`NumPy` + `SciPy`):**
+  - **`CT`:** فصل **7 فئات نسيجية** (هواء حر، نسيج رئة، دهون، سوائل، أنسجة رخوة، عظم إسفنجي أو صبغة، عظم كثيف) مع تحديد النسيج الغالب من **أكبر نسبة بكسلات فعلية**، وفحص الشقوق الخطية داخل العظم الكثيف.
+  - **مقاييس حقيقية بالمليمتر (`mm`)** عند توفّر `PixelSpacing`، مع الرجوع للبكسل عند غيابه.
+  - **تحليل التجمّعات والبؤر:** موقعها، مقاسها، شكلها، اتجاهها، حدة حوافها، حالة قلبها الداخلي، امتدادها خارج النطاق، رصد البؤر الصغيرة عبر `Difference of Gaussians`، وتتبّع الاستمرار عبر الشرائح داخل وصف الموضع نفسه.
+  - **معالجات مخصّصة:** مقارنة السلاسل في `MRI` (`C`)، مقارنة الثدي المقابل في `MG`، تنعيم ضوضاء السونار في `US`، وإبراز بؤر النشاط في `PET`/`NM`.
+  - **تنبيهات الاستثناءات الفيزيائية:** الصبغة، غياب معايرة `HU`، قيم الكثافة العالية جداً (`> 1500 HU`)، ونسبية الشدة في غير `CT`.
+- **وصولية وخصوصية كاملة:** العربية على ويندوز العربي (`RTL`) والإنجليزية لغيره (`LTR`)، مفاتيح `Enter` و`Space` مخصّصة بالكامل لتفعيل الأزرار (`D` لإعادة الوصف، `P` للتشغيل/الإيقاف المؤقت)، وبيانات المريض مخفية افتراضياً (`Alt+P`).
 
 ## التشغيل من المصدر (للمطورين)
 ```bash
@@ -20,4 +20,4 @@ python main.py
 ```
 
 ## English
-Lightweight, 100% offline **PySide6 (Qt)** desktop app for blind radiologists and clinicians to explore **all image DICOM modalities** (`CT`, `MRI`, `CR`, `DX`, `MG`, `US`, `PT`, `NM`, `XA`) spatially via arrow keys and rich deterministic spoken descriptions (`pyttsx3`). Rejects non-image DICOM files. Automatically selects Arabic on Arabic Windows and English otherwise, with patient details hidden by default (`Alt+P`).
+Lightweight, 100% offline **PySide6 (Qt)** desktop app for blind radiologists and clinicians to explore **all image DICOM modalities** (`CT`, `MRI`, `CR`, `DX`, `MG`, `US`, `PT`, `NM`, `XA`) using deterministic **`NumPy` + `SciPy`** spatial analysis and natural spoken descriptions (`pyttsx3`). Features an overlapping **Focus Lens** (3 sizes via `G`), **7-class CT tissue breakdown** from actual pixel majority, real millimeter measurements via `PixelSpacing`, connected-cluster geometry (shape, borders, core vs rim, linear bone clefts, multi-scale subtle foci), per-position multi-slice continuity, modality-specific handling (`MRI`, `MG`, `US`, `PET`/`NM`), and physical exception notes. Rejects non-image DICOM files. Automatically selects Arabic on Arabic Windows and English otherwise, with standard `Enter`/`Space` button activation (`D` re-read, `P` play/pause) and patient details hidden by default (`Alt+P`).

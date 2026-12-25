@@ -4,6 +4,7 @@ pylibjpeg>=2.0
 pylibjpeg-libjpeg>=2.1
 pylibjpeg-openjpeg>=2.3
 numpy>=1.24
+scipy>=1.11
 pyttsx3>=2.90
 comtypes>=1.2; sys_platform == "win32"
 pywin32>=306; sys_platform == "win32"
