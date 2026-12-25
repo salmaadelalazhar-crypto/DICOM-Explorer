@@ -38,6 +38,9 @@ class SliceRecord:
     position_key: tuple
     image: np.ndarray  # 2D float32 array (HU for CT, raw/relative for others)
     patient: dict[str, str]
+    pixel_spacing_mm: tuple[float, float] | None = None
+    slice_thickness_mm: float | None = None
+    hu_calibrated: bool = True
 
 
 @dataclass
@@ -138,9 +141,13 @@ def _read_single_bytes(name: str, raw: bytes) -> list[SliceRecord]:
         arr = arr[..., :3].mean(axis=-1).astype(np.float32)
 
     modality = (_clean(ds, "Modality") or "OT").upper()
+    hu_calibrated = True
     if modality == "CT":
-        slope = _num(getattr(ds, "RescaleSlope", None), 1.0)
-        intercept = _num(getattr(ds, "RescaleIntercept", None), 0.0)
+        raw_slope = getattr(ds, "RescaleSlope", None)
+        raw_intercept = getattr(ds, "RescaleIntercept", None)
+        hu_calibrated = (raw_slope is not None) or (raw_intercept is not None)
+        slope = _num(raw_slope, 1.0)
+        intercept = _num(raw_intercept, 0.0)
         arr = arr * np.float32(slope) + np.float32(intercept)
 
     frames = []
@@ -161,6 +168,26 @@ def _read_single_bytes(name: str, raw: bytes) -> list[SliceRecord]:
     laterality = _laterality_label(_clean(ds, "ImageLaterality") or _clean(ds, "Laterality"))
     view_position = _clean(ds, "ViewPosition")
     spacing = _clean(ds, "SpacingBetweenSlices")
+    pixel_spacing_mm = None
+    raw_ps = getattr(ds, "PixelSpacing", None) or getattr(ds, "ImagerPixelSpacing", None)
+    if raw_ps is not None:
+        try:
+            vals = [float(x) for x in raw_ps]
+            if len(vals) >= 2 and vals[0] > 0 and vals[1] > 0:
+                pixel_spacing_mm = (vals[0], vals[1])
+        except Exception:
+            pixel_spacing_mm = None
+    raw_st = getattr(ds, "SliceThickness", None)
+    slice_thickness_mm = None
+    if raw_st is not None:
+        try:
+            st_val = float(raw_st)
+            if st_val > 0:
+                slice_thickness_mm = st_val
+        except Exception:
+            slice_thickness_mm = None
+    if not spacing and slice_thickness_mm is not None:
+        spacing = f"{slice_thickness_mm:g}"
     radiopharm = ""
     rp_seq = getattr(ds, "RadiopharmaceuticalInformationSequence", None)
     if rp_seq:
@@ -188,6 +215,9 @@ def _read_single_bytes(name: str, raw: bytes) -> list[SliceRecord]:
             position_key=pos,
             image=frame.astype(np.float32),
             patient=patient,
+            pixel_spacing_mm=pixel_spacing_mm,
+            slice_thickness_mm=slice_thickness_mm,
+            hu_calibrated=hu_calibrated,
         ))
     return out
 
