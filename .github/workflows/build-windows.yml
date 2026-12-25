@@ -1,0 +1,75 @@
+name: Build DICOM Explorer EXE
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-desktop.txt
+
+      - name: Install dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip wheel setuptools
+          python -m pip install -r requirements-desktop.txt
+
+      - name: Syntax check
+        run: |
+          python -m compileall -q main.py build_windows.py core desktop gui tests
+          if ($LASTEXITCODE -ne 0) { throw 'Python syntax error found' }
+
+      - name: Run unit tests
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+
+      - name: Build executable
+        run: |
+          python build_windows.py
+          if (-not (Test-Path 'dist/DICOMExplorer/DICOMExplorer.exe')) { throw 'EXE not created' }
+
+      - name: Smoke test (30 seconds)
+        run: |
+          $exe = (Resolve-Path 'dist/DICOMExplorer/DICOMExplorer.exe').Path
+          $p = Start-Process -FilePath $exe -PassThru
+          if ($p.WaitForExit(30000)) {
+            $log = Join-Path $env:LOCALAPPDATA 'DICOMExplorer/startup.log'
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw ("App exited early with code " + $p.ExitCode)
+          }
+          Stop-Process -Id $p.Id -Force
+
+      - name: Add docs
+        run: Copy-Item README.md,DESKTOP_GUIDE.md dist/DICOMExplorer/ -Force
+
+      - name: Upload Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: DICOMExplorer-Windows-x64
+          path: dist/DICOMExplorer/
+          if-no-files-found: error
+          retention-days: 14
