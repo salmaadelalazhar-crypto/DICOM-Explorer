@@ -485,7 +485,7 @@ def analyze_focus(
     dim_text = _size_text(y1 - y0, x1 - x0, rec.pixel_spacing_mm)
     sentences = [tr("أنت الآن في {v0} — نطاق بمقاس نحو {v1}.", v0=lbl, v1=dim_text)]
 
-    is_flat = (global_max - global_min) < 1e-4
+    is_flat = (float(np.max(img)) - float(np.min(img))) < 1e-4
 
     # 1. Intrinsic tissue description FIRST
     if rec.modality == "CT":
