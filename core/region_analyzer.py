@@ -189,11 +189,11 @@ def _describe_gradient_layout(patch: np.ndarray, global_span: float) -> str | No
     return None
 
 
-def _sub_location_word(cy: float, cx: float, ph: int, pw: int) -> str:
+def _sub_location_word(cy: float, cx: float, ph: int, pw: int, is_whole_slice: bool = False) -> str:
     vy = cy / max(ph, 1)
     vx = cx / max(pw, 1)
     if 0.33 <= vy <= 0.67 and 0.33 <= vx <= 0.67:
-        return tr("منتصف النطاق")
+        return tr("المنتصف") if is_whole_slice else tr("منتصف النطاق")
     v = tr("أعلى") if vy < 0.33 else (tr("أسفل") if vy > 0.67 else tr("وسط"))
     h = tr("يمين") if vx < 0.33 else (tr("يسار") if vx > 0.67 else tr("المركز"))
     return f"{v} {h}"
@@ -211,8 +211,11 @@ def _analyze_cluster(
     if count == 0:
         return None, None
     sizes = np.bincount(labeled.ravel())[1:]
-    # Require minimum coherent area (>= 4 pixels) and avoid swallowing the entire lens (> 75%)
-    valid = [i + 1 for i, sz in enumerate(sizes) if 4 <= sz <= int(patch.size * 0.75)]
+    # Scientific minimum size: >= 3 mm equivalent diameter (~7.07 mm^2) when PixelSpacing exists, else >= 4 px
+    min_px = 4
+    if ps is not None and (ps[0] * ps[1]) > 0:
+        min_px = max(4, int(round(7.07 / (ps[0] * ps[1]))))
+    valid = [i + 1 for i, sz in enumerate(sizes) if min_px <= sz <= int(patch.size * 0.75)]
     if not valid:
         return None, None
     best_id = max(valid, key=lambda idx: int(sizes[idx - 1]))
@@ -356,7 +359,7 @@ def _detect_small_subtle_focus(
     if ps is not None:
         px_area = ps[0] * ps[1]
         if px_area > 0:
-            min_px = max(4, int(round(7.0 / px_area)))  # ~3 mm diameter
+            min_px = max(4, int(round(7.07 / px_area)))  # >= 3 mm equivalent diameter
             max_px = max(min_px + 6, int(round(180.0 / px_area)))  # ~15 mm diameter
     for idx in range(1, count + 1):
         comp = labeled == idx
@@ -444,7 +447,11 @@ def analyze_focus(
     p_med = float(np.median(patch))
     p_std = float(np.std(patch))
     pct_rank = float(np.mean(img <= m) * 100.0)
-    i_word = _intensity_word(pct_rank)
+    full_span = max(float(np.max(img)) - float(np.min(img)), global_span)
+    if abs(m - float(np.median(img))) < full_span * 0.05:
+        i_word = tr("متوسطة")
+    else:
+        i_word = _intensity_word(pct_rank)
 
     rel_std = p_std / global_span
     if rel_std < 0.08:
@@ -501,7 +508,7 @@ def analyze_focus(
             sentences.append(tr("إشارة {v0} نسبياً (أعلى من {v1:.0f}% من الشريحة).", v0=i_word, v1=pct_rank))
             if rec.modality in ("PT", "NM") and pct_rank >= 85.0:
                 top_pct = max(1.0, 100.0 - pct_rank)
-                sentences.append(tr("تظهر كبؤرة نشاط بارزة ضمن أعلى {v0:.0f}% في الشريحة.", v0=top_pct))
+                sentences.append(tr("تظهر كمنطقة أعلى نشاطاً ضمن أعلى {v0:.0f}% في الشريحة.", v0=top_pct))
 
     sentences.append(homog_line)
     grad_layout = _describe_gradient_layout(patch, global_span)
@@ -536,7 +543,7 @@ def analyze_focus(
         if persisted:
             s_kind = tr("أكثر كثافة قليلاً") if s_dir > 0 else tr("أقل كثافة قليلاً")
             sentences.append(tr(
-                "داخل النسيج المتجانس توجد بؤرة صغيرة {v0} من محيطها، مقاسها التقريبي {v1}.",
+                "داخل النسيج المتجانس تظهر نقطة صغيرة {v0} من محيطها، مقاسها التقريبي {v1}.",
                 v0=s_kind,
                 v1=_size_text(sh, sw, rec.pixel_spacing_mm),
             ))
@@ -695,6 +702,217 @@ def quick_context_text(rec: SliceRecord) -> str:
     return " ".join(parts)
 
 
+def _whole_slice_symmetry_text(img: np.ndarray, global_span: float) -> str:
+    _, w = img.shape
+    mid = w // 2
+    if mid < 2:
+        return tr("لا يمكن تقييم التماثل في هذه الأبعاد.")
+    left_m = float(np.mean(img[:, :mid]))
+    right_m = float(np.mean(img[:, w - mid :]))
+    denom = max(abs(left_m), abs(right_m), global_span * 0.15, 1e-5)
+    diff_pct = abs(left_m - right_m) * 100.0 / denom
+    if diff_pct < 12.0:
+        return tr("الشريحة متماثلة تقريباً بين اليمين واليسار.")
+    side = tr("اليمين") if left_m > right_m else tr("اليسار")
+    return tr("جهة {v0} أعلى في المتوسط من الجهة المقابلة بنحو {v1:.0f}%.", v0=side, v1=diff_pct)
+
+
+def describe_whole_slice(
+    rec: SliceRecord,
+    opposite_breast_mean: float | None = None,
+    study: StudyData | None = None,
+    slice_idx: int = 0,
+) -> str:
+    """Cohesive overview of the entire current slice (modality-aware, neutral wording)."""
+    img, _, _, _ = _prepare_slice(rec)
+    h, w = img.shape
+    g_min = float(np.percentile(img, 1))
+    g_max = float(np.percentile(img, 99))
+    g_span = max(g_max - g_min, 1e-5)
+    is_flat = (float(np.max(img)) - float(np.min(img))) < 1e-4
+    full_size = _size_text(h, w, rec.pixel_spacing_mm)
+    parts = [tr("نظرة شاملة على الشريحة {v0} — أبعادها نحو {v1}.", v0=slice_idx + 1, v1=full_size)]
+
+    if rec.modality == "CT":
+        if is_flat:
+            parts.append(tr("كثافة متساوية في كل الشريحة، بمتوسط {v0:.0f} وحدة هونسفيلد.", v0=float(np.mean(img))))
+        else:
+            parts.append(tr(
+                "متوسط كثافة الشريحة {v0:.0f} وحدة هونسفيلد (من {v1:.0f} إلى {v2:.0f}).",
+                v0=float(np.mean(img)), v1=float(np.min(img)), v2=float(np.max(img)),
+            ))
+        parts.append(tr("النسيج الغالب: {v0}. التكوين: {v1}.", v0=_ct_dominant_tissue(img), v1=_ct_composition_text(img)))
+    elif rec.modality == "MG":
+        if is_flat:
+            parts.append(tr("إشارة متساوية في كل الشريحة."))
+        else:
+            parts.append(tr("كثافة نسبية متوسطة في الثدي ضمن هذه الصورة."))
+        if opposite_breast_mean is not None:
+            cur_m = float(np.mean(img))
+            diff_b = cur_m - opposite_breast_mean
+            pct_b = abs(diff_b) * 100.0 / max(abs(opposite_breast_mean), g_span * 0.15, 1e-5)
+            if pct_b < 12.0:
+                parts.append(tr("مقارنة مع الثدي المقابل في الفحص: متقاربة."))
+            elif diff_b > 0:
+                parts.append(tr("مقارنة مع الثدي المقابل في الفحص: أعلى بنسبة {v0:.0f}%.", v0=pct_b))
+            else:
+                parts.append(tr("مقارنة مع الثدي المقابل في الفحص: أقل بنسبة {v0:.0f}%.", v0=pct_b))
+    elif rec.modality in ("PT", "NM"):
+        if is_flat:
+            parts.append(tr("إشارة متساوية في كل الشريحة."))
+        else:
+            top_thr = float(np.percentile(img, 90))
+            hot_mask = img >= top_thr
+            if np.any(hot_mask):
+                cy, cx = ndimage.center_of_mass(hot_mask.astype(np.uint8))
+                parts.append(tr("أعلى نشاط نسبي في الشريحة يتركّز في {v0}.", v0=_sub_location_word(float(cy), float(cx), h, w, is_whole_slice=True)))
+    else:
+        if is_flat:
+            parts.append(tr("إشارة متساوية في كل الشريحة."))
+        else:
+            rel_std = float(np.std(img)) / g_span
+            if rel_std < 0.18:
+                parts.append(tr("ملمس النسيج أملس ومتجانس."))
+            elif rel_std < 0.30:
+                parts.append(tr("ملمس النسيج متجانس نسبياً."))
+            else:
+                parts.append(tr("ملمس النسيج مختلط وغير متجانس."))
+
+    if rec.modality != "MG" and not is_flat:
+        parts.append(_whole_slice_symmetry_text(img, g_span))
+
+    # Highlight up to 2 most prominent coherent regions (no filler if slice is uniform!)
+    if not is_flat:
+        med = float(np.median(img))
+        thr = max(g_span * 0.30, 2.2 * float(np.std(img)))
+        min_px = 4
+        if rec.pixel_spacing_mm is not None and (rec.pixel_spacing_mm[0] * rec.pixel_spacing_mm[1]) > 0:
+            min_px = max(4, int(round(7.07 / (rec.pixel_spacing_mm[0] * rec.pixel_spacing_mm[1]))))
+        found_notes = []
+        for is_bright, mask in ((True, (img - med) > thr), (False, (med - img) > thr)):
+            labeled, count = ndimage.label(mask)
+            if count == 0:
+                continue
+            sizes = np.bincount(labeled.ravel())[1:]
+            valid = [i + 1 for i, sz in enumerate(sizes) if min_px <= sz <= int(img.size * 0.35)]
+            if not valid:
+                continue
+            best_id = max(valid, key=lambda idx: int(sizes[idx - 1]))
+            comp = labeled == best_id
+            sy, sx = ndimage.find_objects(comp.astype(np.uint8))[0]
+            cy, cx = ndimage.center_of_mass(comp.astype(np.uint8))
+            loc = _sub_location_word(float(cy), float(cx), h, w, is_whole_slice=True)
+            dim = _size_text(sy.stop - sy.start, sx.stop - sx.start, rec.pixel_spacing_mm)
+            kind = tr("أكثر كثافة أو سطوعاً") if is_bright else tr("أقل كثافة أو أغمق")
+            found_notes.append(tr("في {v0} جزء {v1} نحو {v2}", v0=loc, v1=kind, v2=dim))
+        if found_notes:
+            sep = "، " if is_arabic() else ", "
+            parts.append(tr("أبرز ما يختلف داخل الشريحة: {v0}.", v0=sep.join(found_notes[:2])))
+
+    # Subtle small-focus check preserved at whole-slice level (with smooth-background & 2-slice gate)
+    if not is_flat:
+        s_ok, sh, sw, s_dir = _detect_small_subtle_focus(img, 0, 0, h, w, g_span, rec.pixel_spacing_mm)
+        if s_ok:
+            persisted = True
+            if study is not None and len(study.slices) > 1:
+                adj_hit = False
+                for adj_idx in (slice_idx - 1, slice_idx + 1):
+                    if 0 <= adj_idx < len(study.slices) and study.slices[adj_idx].series_uid == rec.series_uid:
+                        a_img = study.slices[adj_idx].image
+                        if a_img.shape == img.shape:
+                            a_ok, _, _, a_dir = _detect_small_subtle_focus(a_img, 0, 0, h, w, g_span, rec.pixel_spacing_mm)
+                            if a_ok and a_dir == s_dir:
+                                adj_hit = True
+                                break
+                persisted = adj_hit
+            if persisted:
+                s_kind = tr("أكثر كثافة قليلاً") if s_dir > 0 else tr("أقل كثافة قليلاً")
+                parts.append(tr(
+                    "داخل النسيج المتجانس تظهر نقطة صغيرة {v0} من محيطها، مقاسها التقريبي {v1}.",
+                    v0=s_kind,
+                    v1=_size_text(sh, sw, rec.pixel_spacing_mm),
+                ))
+
+    if rec.modality == "CT" and float(np.max(img)) > 1500.0:
+        parts.append(tr("ملاحظة: توجد قيم شديدة الكثافة قد تعكس معدناً أو شوشرة تصوير."))
+    if rec.modality == "CT" and not rec.hu_calibrated:
+        parts.append(tr("ملاحظة: بيانات المعايرة غير صريحة، فالقيم قد لا تمثّل HU مطلقاً."))
+    return " ".join(parts)
+
+
+def top_highlights(study: StudyData, grid_size: int = 3, max_items: int = 8) -> list[tuple[int, str, float]]:
+    """Return ONLY slices/positions passing strict calmness filters (no fixed count)."""
+    n = len(study.slices)
+    if n < 2:
+        return []
+    # Smart subsampling for very large stacks (>100 slices) so scanning stays fast
+    step = max(1, n // 80) if n > 100 else 1
+    indices = list(range(0, n, step))
+    steps = lens_steps(grid_size)
+    candidates: list[tuple[float, int, str]] = []
+
+    for s_idx in indices:
+        rec = study.slices[s_idx]
+        if rec.modality == "MG":
+            opp_m = opposite_breast_mean_for(study, rec)
+            if opp_m is None:
+                continue
+            img = rec.image
+            g_span = max(float(np.percentile(img, 99)) - float(np.percentile(img, 1)), 1e-5)
+            pct = abs(float(np.mean(img)) - opp_m) * 100.0 / max(abs(opp_m), g_span * 0.15, 1e-5)
+            if pct >= 22.0:
+                candidates.append((pct, s_idx, tr("الثدي المقابل")))
+            continue
+
+        img, _, _, _ = _prepare_slice(rec)
+        h, w = img.shape
+        g_min, g_max = float(np.percentile(img, 1)), float(np.percentile(img, 99))
+        g_span = max(g_max - g_min, 1e-5)
+        if (float(np.max(img)) - float(np.min(img))) < 1e-4:
+            continue
+
+        best_pct = 0.0
+        best_pos = ""
+        best_rc = None
+        for r in range(steps):
+            for c in range(steps):
+                mc = steps - 1 - c
+                if mc == c:
+                    continue
+                y0, x0, y1, x1 = lens_bounds(h, w, grid_size, r, c)
+                if (y1 - y0) * (x1 - x0) < 25:
+                    continue
+                my0, mx0, my1, mx1 = lens_bounds(h, w, grid_size, r, mc)
+                m = float(np.mean(img[y0:y1, x0:x1]))
+                opp = float(np.mean(img[my0:my1, mx0:mx1]))
+                pct = abs(m - opp) * 100.0 / max(abs(opp), g_span * 0.15, 1e-5)
+                if pct >= 22.0 and pct > best_pct:
+                    best_pct = pct
+                    best_pos = region_name(r, c, grid_size)
+                    best_rc = (y0, x0, y1, x1)
+
+        if best_rc is None:
+            continue
+        # Require persistence on at least one neighboring slice (filters single-slice artifacts)
+        y0, x0, y1, x1 = best_rc
+        persisted = False
+        for adj_idx in (s_idx - 1, s_idx + 1):
+            if 0 <= adj_idx < n and study.slices[adj_idx].series_uid == rec.series_uid:
+                a_img = study.slices[adj_idx].image
+                if a_img.shape == img.shape:
+                    a_span = max(float(np.percentile(a_img, 99)) - float(np.percentile(a_img, 1)), 1e-5)
+                    a_m = float(np.mean(a_img[y0:y1, x0:x1]))
+                    a_med = float(np.median(a_img))
+                    if abs(a_m - a_med) >= a_span * 0.15:
+                        persisted = True
+                        break
+        if persisted:
+            candidates.append((best_pct, s_idx, best_pos))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [(s_idx, pos, pct) for pct, s_idx, pos in candidates[:max_items]]
+
+
 def study_summary_text(study: StudyData, grid_size: int = 3) -> str:
     first = study.slices[0]
     lines = [
@@ -712,8 +930,13 @@ def study_summary_text(study: StudyData, grid_size: int = 3) -> str:
         lines.append(tr("الصبغة: {v0}.", v0=first.contrast))
     if len(study.slices) > 1 and first.spacing:
         lines.append(tr("المسافة بين الشرائح: {v0} ملم.", v0=first.spacing))
-    best = find_largest_asymmetry(study, grid_size=grid_size)
-    if best is not None and len(study.slices) > 1:
-        lines.append(tr("أكبر فرق بين الجانبين يظهر في الشريحة {v0} عند {v1} ({v2:.0f}%).", v0=best[0] + 1, v1=best[3], v2=best[4]))
+    highlights = top_highlights(study, grid_size=grid_size)
+    if highlights:
+        sep = "، " if is_arabic() else ", "
+        items_txt = sep.join(
+            tr("شريحة {v0} ({v1}، {v2:.0f}%)", v0=s_idx + 1, v1=pos, v2=pct)
+            for s_idx, pos, pct in highlights
+        )
+        lines.append(tr("أبرز الفروق بين الجانبين: {v0}.", v0=items_txt))
     lines.append(tr("تنبيه طبي: هذا الوصف الفيزيائي والمكاني آلي للمساعدة فقط، ولا يُعدّ تشخيصاً أو بديلاً عن تقييم الطبيب المختص."))
     return " ".join(lines)
