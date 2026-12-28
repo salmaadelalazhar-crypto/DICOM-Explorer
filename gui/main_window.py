@@ -29,6 +29,7 @@ from core.region_analyzer import (
     RegionInfo,
     analyze_focus,
     compare_region_across_series,
+    describe_whole_slice,
     find_largest_asymmetry,
     grid_level_label,
     lens_steps,
@@ -63,6 +64,8 @@ class MainWindow(QMainWindow):
         self.region_row = lens_steps(GRID_LEVELS[0]) // 2
         self.region_col = lens_steps(GRID_LEVELS[0]) // 2
         self.current_region: RegionInfo | None = None
+        self.current_whole_slice: str = ""
+        self.whole_slice_mode = False
         self._task = None
         self.speaker = LocalSpeaker(
             lang=language(),
@@ -157,6 +160,9 @@ class MainWindow(QMainWindow):
         right.addLayout(nav)
 
         btns = QGridLayout()
+        self.whole_btn = QPushButton(tr("👁 وصف الشريحة كاملة (V)"))
+        self.whole_btn.setCheckable(True)
+        self.whole_btn.clicked.connect(self.toggle_whole_slice_mode)
         self.desc_btn = QPushButton(tr("🔊 قراءة وصف الموضع (D)"))
         self.desc_btn.clicked.connect(self.speak_current_region)
         self.play_btn = QPushButton(tr("⏸ تشغيل / إيقاف مؤقت (P)"))
@@ -174,14 +180,15 @@ class MainWindow(QMainWindow):
         self.help_btn = QPushButton(tr("❓ الاختصارات (F1)"))
         self.help_btn.clicked.connect(self.show_shortcuts)
 
-        btns.addWidget(self.desc_btn, 0, 0)
-        btns.addWidget(self.play_btn, 0, 1)
-        btns.addWidget(self.stop_btn, 1, 0)
-        btns.addWidget(self.grid_btn, 1, 1)
-        btns.addWidget(self.jump_btn, 2, 0)
-        btns.addWidget(self.cmp_btn, 2, 1)
-        btns.addWidget(self.replay_btn, 3, 0)
-        btns.addWidget(self.help_btn, 3, 1)
+        btns.addWidget(self.whole_btn, 0, 0, 1, 2)
+        btns.addWidget(self.desc_btn, 1, 0)
+        btns.addWidget(self.play_btn, 1, 1)
+        btns.addWidget(self.stop_btn, 2, 0)
+        btns.addWidget(self.grid_btn, 2, 1)
+        btns.addWidget(self.jump_btn, 3, 0)
+        btns.addWidget(self.cmp_btn, 3, 1)
+        btns.addWidget(self.replay_btn, 4, 0)
+        btns.addWidget(self.help_btn, 4, 1)
         right.addLayout(btns)
         right.addStretch(1)
 
@@ -200,11 +207,14 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Down), self, lambda: self.move_region(1, 0))
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self.move_region(0, 1 if is_arabic() else -1))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self.move_region(0, -1 if is_arabic() else 1))
+        QShortcut(QKeySequence("V"), self, self.toggle_whole_slice_mode)
         QShortcut(QKeySequence("D"), self, self.speak_current_region)
         QShortcut(QKeySequence("P"), self, self.speaker.replay_or_toggle)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.speaker.stop)
         QShortcut(QKeySequence(Qt.Key.Key_PageUp), self, lambda: self.change_slice(-1))
         QShortcut(QKeySequence(Qt.Key.Key_PageDown), self, lambda: self.change_slice(1))
+        QShortcut(QKeySequence("Shift+PgUp"), self, lambda: self.change_slice(-10))
+        QShortcut(QKeySequence("Shift+PgDown"), self, lambda: self.change_slice(10))
         QShortcut(QKeySequence("G"), self, self.cycle_grid)
         QShortcut(QKeySequence("J"), self, self.jump_largest_asymmetry)
         QShortcut(QKeySequence("C"), self, self.compare_sequences)
@@ -261,6 +271,8 @@ class MainWindow(QMainWindow):
         self.slice_idx = len(study.slices) // 2 if len(study.slices) > 1 else 0
         self.region_row = self.steps // 2
         self.region_col = self.steps // 2
+        self.whole_slice_mode = False
+        self.whole_btn.setChecked(False)
         self.workspace.setVisible(True)
         self.patient_toggle.setChecked(False)
         self._refresh_view()
@@ -283,6 +295,12 @@ class MainWindow(QMainWindow):
             slice_idx=self.slice_idx,
         )
         self.current_region = reg
+        self.current_whole_slice = describe_whole_slice(
+            rec,
+            opposite_breast_mean=opp_breast,
+            study=self.study,
+            slice_idx=self.slice_idx,
+        )
 
         self.context_lbl.setText(quick_context_text(rec))
         multi = len(self.study.slices) > 1
@@ -295,10 +313,18 @@ class MainWindow(QMainWindow):
         self.prev_slice_btn.setEnabled(self.slice_idx > 0)
         self.next_slice_btn.setEnabled(self.slice_idx < len(self.study.slices) - 1)
         self.grid_btn.setText(tr("🔎 تغيير حجم العدسة: {v0} (G)", v0=grid_level_label(self.grid_size)))
-        self.region_lbl.setText(reg.description)
-        self.region_lbl.setAccessibleName(reg.label)
+        self.whole_btn.setChecked(self.whole_slice_mode)
+
+        if self.whole_slice_mode:
+            self.region_lbl.setText(self.current_whole_slice)
+            self.region_lbl.setAccessibleName(tr("وصف الشريحة كاملة"))
+            self.status_lbl.setText(tr("وضع وصف الشريحة كاملة — الشريحة {v0} من {v1}", v0=self.slice_idx + 1, v1=len(self.study.slices)))
+        else:
+            self.region_lbl.setText(reg.description)
+            self.region_lbl.setAccessibleName(reg.label)
+            self.status_lbl.setText(tr("الانتقال إلى {v0}", v0=reg.label))
+
         self.map_view.update_slice(rec.image, reg.bounds)
-        self.status_lbl.setText(tr("الانتقال إلى {v0}", v0=reg.label))
 
         p = rec.patient
         p_lines = []
@@ -310,14 +336,22 @@ class MainWindow(QMainWindow):
     def _toggle_patient(self, checked: bool) -> None:
         self.patient_lbl.setVisible(checked)
 
+    def toggle_whole_slice_mode(self) -> None:
+        if not self.study:
+            return
+        self.whole_slice_mode = not self.whole_slice_mode
+        self._refresh_view()
+        self.speak_active_description()
+
     def move_region(self, dr: int, dc: int) -> None:
         if not self.study:
             return
         max_idx = self.steps - 1
         nr = max(0, min(max_idx, self.region_row + dr))
         nc = max(0, min(max_idx, self.region_col + dc))
-        if nr == self.region_row and nc == self.region_col:
+        if nr == self.region_row and nc == self.region_col and not self.whole_slice_mode:
             return
+        self.whole_slice_mode = False
         self.region_row, self.region_col = nr, nc
         self._refresh_view()
         self.speak_current_region()
@@ -330,11 +364,12 @@ class MainWindow(QMainWindow):
             return
         self.slice_idx = ns
         self._refresh_view()
-        self.speak_current_region()
+        self.speak_active_description()
 
     def cycle_grid(self) -> None:
         if not self.study:
             return
+        self.whole_slice_mode = False
         self.grid_level_idx = (self.grid_level_idx + 1) % len(GRID_LEVELS)
         self.region_row = self.steps // 2
         self.region_col = self.steps // 2
@@ -347,6 +382,7 @@ class MainWindow(QMainWindow):
         best = find_largest_asymmetry(self.study, grid_size=self.grid_size)
         if best is None:
             return
+        self.whole_slice_mode = False
         self.slice_idx, self.region_row, self.region_col = best[0], best[1], best[2]
         self._refresh_view()
         self.speak_current_region()
@@ -359,6 +395,12 @@ class MainWindow(QMainWindow):
             text = tr("لا توجد سلاسل متعددة للمقارنة في هذا الفحص.")
         self.region_lbl.setText(text)
         self.speaker.say(text)
+
+    def speak_active_description(self) -> None:
+        if self.whole_slice_mode and self.current_whole_slice:
+            self.speaker.say(self.current_whole_slice)
+        else:
+            self.speak_current_region()
 
     def speak_current_region(self) -> None:
         if self.current_region is not None:
@@ -377,8 +419,10 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self) -> None:
         text = (
             "Ctrl+O: فتح ملف DICOM أو ZIP\n"
+            "V: تبديل وضع وصف الشريحة كاملة\n"
             "↑ ↓ ← →: تحريك عدسة الفحص وقراءة الموضع\n"
             "Page Up / Page Down: الشريحة السابقة / التالية\n"
+            "Shift + Page Up / Page Down: القفز 10 شرائح للخلف أو للأمام\n"
             "Enter / Space: تفعيل الأزرار ومربع الاختيار\n"
             "D: إعادة قراءة وصف الموضع الحالي\n"
             "P: تشغيل / إيقاف مؤقت للصوت\n"
@@ -391,8 +435,10 @@ class MainWindow(QMainWindow):
             "+ / -: سرعة الصوت"
             if is_arabic()
             else "Ctrl+O: Open DICOM/ZIP\n"
+            "V: Toggle Whole-Slice Overview\n"
             "Arrows: Slide Focus Lens & describe\n"
             "Page Up / Down: Previous / Next slice\n"
+            "Shift + Page Up / Down: Jump 10 slices back or forward\n"
             "Enter / Space: Activate buttons & checkbox\n"
             "D: Describe current focus\n"
             "P: Play / Pause audio\n"
