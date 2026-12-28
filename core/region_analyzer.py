@@ -717,6 +717,70 @@ def _whole_slice_symmetry_text(img: np.ndarray, global_span: float) -> str:
     return tr("جهة {v0} أعلى في المتوسط من الجهة المقابلة بنحو {v1:.0f}%.", v0=side, v1=diff_pct)
 
 
+def _slice_position_in_series_text(rec: SliceRecord, study: StudyData | None) -> str | None:
+    """Return relative position (and exact mm from series start when DICOM 3D position tags exist)."""
+    if study is None:
+        return None
+    same = [s for s in study.slices if s.series_uid == rec.series_uid]
+    if len(same) < 2:
+        return None
+    try:
+        idx = next(i for i, s in enumerate(same) if s is rec)
+    except StopIteration:
+        return None
+    rel = idx / float(len(same) - 1)
+    if rel < 0.34:
+        zone = tr("الثلث الأول")
+    elif rel < 0.67:
+        zone = tr("الثلث الأوسط")
+    else:
+        zone = tr("الثلث الأخير")
+    first_s, last_s = same[0], same[-1]
+    if (
+        len(rec.position_key) >= 2
+        and rec.position_key[0] == 0
+        and len(first_s.position_key) >= 2
+        and first_s.position_key[0] == 0
+        and len(last_s.position_key) >= 2
+        and last_s.position_key[0] == 0
+    ):
+        dist_mm = abs(float(rec.position_key[1]) - float(first_s.position_key[1]))
+        span_mm = abs(float(last_s.position_key[1]) - float(first_s.position_key[1]))
+        if span_mm > 0:
+            return tr(
+                "الموقع ضمن السلسلة: {v0}، على بُعد {v1:.0f} ملم من بداية السلسلة (من أصل {v2:.0f} ملم).",
+                v0=zone,
+                v1=dist_mm,
+                v2=span_mm,
+            )
+    return tr("الموقع ضمن السلسلة: {v0}.", v0=zone)
+
+
+def _orientation_label_name(code: str) -> str:
+    cmap = {
+        "R": "يمين المريض",
+        "L": "يسار المريض",
+        "A": "أمام المريض",
+        "P": "خلف المريض",
+        "H": "جهة الرأس",
+        "F": "جهة القدم",
+    }
+    return tr(cmap[code]) if code in cmap else code
+
+
+def _patient_orientation_text(rec: SliceRecord) -> str | None:
+    if not rec.orientation_labels or len(rec.orientation_labels) != 2:
+        return None
+    r_code, b_code = rec.orientation_labels
+    if not r_code or not b_code:
+        return None
+    return tr(
+        "اتجاه الصورة: اليمين = {v0}، الأسفل = {v1}.",
+        v0=_orientation_label_name(r_code),
+        v1=_orientation_label_name(b_code),
+    )
+
+
 def describe_whole_slice(
     rec: SliceRecord,
     opposite_breast_mean: float | None = None,
@@ -732,6 +796,12 @@ def describe_whole_slice(
     is_flat = (float(np.max(img)) - float(np.min(img))) < 1e-4
     full_size = _size_text(h, w, rec.pixel_spacing_mm)
     parts = [tr("نظرة شاملة على الشريحة {v0} — أبعادها نحو {v1}.", v0=slice_idx + 1, v1=full_size)]
+    pos_txt = _slice_position_in_series_text(rec, study)
+    if pos_txt:
+        parts.append(pos_txt)
+    ori_txt = _patient_orientation_text(rec)
+    if ori_txt:
+        parts.append(ori_txt)
 
     if rec.modality == "CT":
         if is_flat:

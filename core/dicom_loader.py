@@ -41,6 +41,7 @@ class SliceRecord:
     pixel_spacing_mm: tuple[float, float] | None = None
     slice_thickness_mm: float | None = None
     hu_calibrated: bool = True
+    orientation_labels: tuple[str, str] | None = None  # (right_edge_code, bottom_edge_code)
 
 
 @dataclass
@@ -70,6 +71,50 @@ def _num(val, default: float) -> float:
         return float(val)
     except (TypeError, ValueError):
         return default
+
+
+def _axis_code_from_vec(vec) -> str:
+    """Map a 3D LPS direction cosine vector to the dominant patient axis code (R/L/A/P/H/F)."""
+    try:
+        vals = [float(vec[0]), float(vec[1]), float(vec[2])]
+    except Exception:
+        return ""
+    abs_vals = [abs(v) for v in vals]
+    idx = int(np.argmax(abs_vals))
+    if abs_vals[idx] < 0.5:
+        return ""
+    if idx == 0:
+        return "L" if vals[0] > 0 else "R"
+    if idx == 1:
+        return "P" if vals[1] > 0 else "A"
+    return "H" if vals[2] > 0 else "F"
+
+
+def _extract_orientation_labels(ds) -> tuple[str, str] | None:
+    """Return (right_edge_code, bottom_edge_code) using ImageOrientationPatient or PatientOrientation."""
+    iop = getattr(ds, "ImageOrientationPatient", None)
+    if iop is not None:
+        try:
+            vals = [float(x) for x in iop]
+            if len(vals) == 6:
+                r_code = _axis_code_from_vec(vals[:3])
+                b_code = _axis_code_from_vec(vals[3:])
+                if r_code and b_code:
+                    return (r_code, b_code)
+        except Exception:
+            pass
+    po = getattr(ds, "PatientOrientation", None)
+    if po is not None:
+        try:
+            if len(po) >= 2:
+                r_raw = str(po[0]).strip().upper()[:1]
+                b_raw = str(po[1]).strip().upper()[:1]
+                valid = {"R", "L", "A", "P", "H", "F"}
+                if r_raw in valid and b_raw in valid:
+                    return (r_raw, b_raw)
+        except Exception:
+            pass
+    return None
 
 
 def _infer_plane(ds) -> str:
@@ -164,6 +209,7 @@ def _read_single_bytes(name: str, raw: bytes) -> list[SliceRecord]:
     series_uid = _clean(ds, "SeriesInstanceUID") or modality
     series_label = _clean(ds, "SeriesDescription") or _clean(ds, "ProtocolName") or modality
     plane = _infer_plane(ds)
+    orientation_labels = _extract_orientation_labels(ds)
     contrast = _clean(ds, "ContrastBolusAgent")
     laterality = _laterality_label(_clean(ds, "ImageLaterality") or _clean(ds, "Laterality"))
     view_position = _clean(ds, "ViewPosition")
@@ -218,6 +264,7 @@ def _read_single_bytes(name: str, raw: bytes) -> list[SliceRecord]:
             pixel_spacing_mm=pixel_spacing_mm,
             slice_thickness_mm=slice_thickness_mm,
             hu_calibrated=hu_calibrated,
+            orientation_labels=orientation_labels,
         ))
     return out
 
