@@ -14,14 +14,17 @@ if importlib.util.find_spec("pydicom") is None:
 
 from core.dicom_loader import SliceRecord, StudyData
 from core.region_analyzer import (
+    _analyze_cluster,
     analyze_focus,
     compare_region_across_series,
+    describe_whole_slice,
     find_largest_asymmetry,
     lens_axis_bounds,
     lens_steps,
     opposite_breast_mean_for,
     quick_context_text,
     study_summary_text,
+    top_highlights,
 )
 from desktop.i18n import select_language
 
@@ -73,7 +76,6 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(lens_steps(3), 5)
         b0 = lens_axis_bounds(120, 3, 0)
         b1 = lens_axis_bounds(120, 3, 1)
-        # Position 1 overlaps position 0 and cleanly centers around 40 (the old rigid 3x3 seam)
         self.assertLess(b1[0], b0[1])
         self.assertLess(b1[0], 40)
         self.assertGreater(b1[1], 40)
@@ -90,6 +92,25 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("ملم", reg.description)
         self.assertTrue(reg.bright_spot)
 
+    def test_scientific_min_size_gate_3mm(self):
+        # With PixelSpacing=(0.5, 0.5) => 0.25 mm^2/px => 3 mm equiv diameter (~7.07 mm^2) requires >= 28 px
+        patch_arr = np.full((30, 30), 40.0, dtype=np.float32)
+        grad_arr = np.zeros_like(patch_arr)
+        tiny_mask = np.zeros((30, 30), dtype=bool)
+        tiny_mask[10:12, 10:13] = True  # 6 px = 1.5 mm^2 (< 7.07 mm^2) -> MUST be filtered out
+        patch_arr[tiny_mask] = 220.0
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            sent, _ = _analyze_cluster(patch_arr, grad_arr, tiny_mask, True, 200.0, (0.5, 0.5))
+        self.assertIsNone(sent)
+
+        # Now a 6x6 cluster = 36 px = 9 mm^2 (>= 7.07 mm^2) -> MUST pass
+        big_mask = np.zeros((30, 30), dtype=bool)
+        big_mask[10:16, 10:16] = True
+        patch_arr[big_mask] = 220.0
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            sent_big, _ = _analyze_cluster(patch_arr, grad_arr, big_mask, True, 200.0, (0.5, 0.5))
+        self.assertIsNotNone(sent_big)
+
     def test_bone_cleft_and_exception_warnings(self):
         img = np.full((60, 60), 600.0, dtype=np.float32)  # dense bone
         img[28:30, 12:48] = -100.0  # thin linear low-density cleft
@@ -102,7 +123,7 @@ class ExplorerTests(unittest.TestCase):
         self.assertIn("صبغة", ctx)
         self.assertIn("بالبكسل", ctx)
 
-    def test_3d_slice_span_and_small_subtle_focus(self):
+    def test_3d_slice_span_and_neutral_wording(self):
         slices = []
         for idx in range(5):
             arr = np.full((64, 64), 45.0, dtype=np.float32)
@@ -114,6 +135,62 @@ class ExplorerTests(unittest.TestCase):
             reg = analyze_focus(slices[2], 3, 2, 2, prev_rec=slices[1], study=study, slice_idx=2)
         self.assertIn("جزء", reg.description)
         self.assertIn("الشريحة", reg.description)
+        self.assertNotIn("بؤرة", reg.description)
+        self.assertNotIn("تجمّع", reg.description)
+
+    def test_whole_slice_overview_ct_mr_mg(self):
+        ar_re = re.compile(r"[\u0600-\u06FF]")
+        ct_img = np.full((64, 64), 45.0, dtype=np.float32)
+        ct_img[20:32, 8:20] = 320.0
+        ct_rec = _rec("CT", ct_img, ps=(1.0, 1.0))
+
+        mr_img = np.full((64, 64), 30.0, dtype=np.float32)
+        mr_img[20:36, 36:52] = 190.0
+        mr_rec = _rec("MR", mr_img, ps=(1.0, 1.0))
+
+        mg_r = _rec("MG", np.full((48, 48), 90.0, dtype=np.float32), laterality="R", num=1)
+        mg_l = _rec("MG", np.full((48, 48), 160.0, dtype=np.float32), laterality="L", num=2)
+        mg_study = StudyData(slices=[mg_r, mg_l], series_count=1, series_names=["MG"], primary_modality="MG")
+        opp = opposite_breast_mean_for(mg_study, mg_r)
+
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            ct_txt = describe_whole_slice(ct_rec, slice_idx=0)
+            mr_txt = describe_whole_slice(mr_rec, slice_idx=0)
+            mg_txt = describe_whole_slice(mg_r, opposite_breast_mean=opp, slice_idx=0)
+        self.assertIn("نظرة شاملة على الشريحة", ct_txt)
+        self.assertIn("وحدة هونسفيلد", ct_txt)
+        self.assertNotIn("بؤرة", ct_txt)
+        self.assertIn("نظرة شاملة على الشريحة", mr_txt)
+        self.assertNotIn("وحدة هونسفيلد", mr_txt)
+        self.assertIn("الثدي المقابل", mg_txt)
+
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "en"}):
+            for rec_obj, obm in ((ct_rec, None), (mr_rec, None), (mg_r, opp)):
+                txt_en = describe_whole_slice(rec_obj, opposite_breast_mean=obm, slice_idx=0)
+                self.assertIsNone(ar_re.search(txt_en), f"Leaked Arabic in EN whole slice: {txt_en}")
+
+    def test_top_highlights_strict_filter(self):
+        # Uniform flat study -> MUST return empty list []
+        flat_slices = [_rec("CT", np.full((48, 48), 40.0, dtype=np.float32), num=i + 1) for i in range(4)]
+        flat_study = StudyData(slices=flat_slices, series_count=1, series_names=["CT"], primary_modality="CT")
+        self.assertEqual(top_highlights(flat_study, grid_size=3), [])
+
+        # Single-slice spike (no persistence on adjacent slices) -> MUST be filtered out
+        spike_slices = [_rec("CT", np.full((48, 48), 40.0, dtype=np.float32), num=i + 1) for i in range(4)]
+        spike_slices[1].image[10:26, 2:18] = 280.0
+        spike_study = StudyData(slices=spike_slices, series_count=1, series_names=["CT"], primary_modality="CT")
+        self.assertEqual(top_highlights(spike_study, grid_size=3), [])
+
+        # Persistent asymmetry across 2 adjacent slices -> MUST be returned
+        pers_slices = [_rec("CT", np.full((48, 48), 40.0, dtype=np.float32), num=i + 1) for i in range(4)]
+        pers_slices[1].image[10:26, 2:18] = 280.0
+        pers_slices[2].image[10:26, 2:18] = 280.0
+        pers_study = StudyData(slices=pers_slices, series_count=1, series_names=["CT"], primary_modality="CT")
+        hits = top_highlights(pers_study, grid_size=3)
+        self.assertGreaterEqual(len(hits), 1)
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            summ = study_summary_text(pers_study, grid_size=3)
+        self.assertIn("أبرز الفروق بين الجانبين", summ)
 
     def test_mri_multi_sequence_and_zero_arabic_in_english(self):
         t1 = np.full((48, 48), 20.0, dtype=np.float32)
@@ -160,13 +237,25 @@ class ExplorerTests(unittest.TestCase):
         pet_img[16:32, 16:32] = 300.0
         with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "en"}):
             g_pt = analyze_focus(_rec("PT", pet_img), 3, 2, 2)
-        self.assertIn("high-activity focus", g_pt.description.lower())
+        self.assertIn("higher-activity region", g_pt.description.lower())
 
         asym_img = np.full((36, 36), 50.0, dtype=np.float32)
         asym_img[12:24, 0:12] = 240.0
         asym_study = StudyData(slices=[_rec("CR", asym_img)], series_count=1, series_names=["CR"], primary_modality="CR")
         best = find_largest_asymmetry(asym_study, 3)
         self.assertIsNotNone(best)
+
+
+    def test_whole_slice_center_wording_and_near_uniform_intensity(self):
+        arr = np.full((64, 64), 45.0, dtype=np.float32)
+        arr[30:33, 30:33] = 95.0  # tiny 3x3 mm spot inside uniform 45 HU tissue
+        rec = _rec("CT", arr, ps=(1.0, 1.0))
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            reg = analyze_focus(rec, 3, 2, 2)
+            ws = describe_whole_slice(rec, slice_idx=0)
+        self.assertNotIn("شديدة الارتفاع", reg.description)
+        self.assertNotIn("منتصف النطاق", ws)
+        self.assertIn("المنتصف", ws)
 
 
 if __name__ == "__main__":
