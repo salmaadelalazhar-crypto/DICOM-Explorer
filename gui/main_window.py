@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self.current_region: RegionInfo | None = None
         self.current_whole_slice: str = ""
         self.whole_slice_mode = False
+        self.bookmarks: set[int] = set()
         self._task = None
         self.speaker = LocalSpeaker(
             lang=language(),
@@ -177,18 +178,28 @@ class MainWindow(QMainWindow):
         self.cmp_btn.clicked.connect(self.compare_sequences)
         self.replay_btn = QPushButton(tr("🔁 إعادة الملخص (R)"))
         self.replay_btn.clicked.connect(self.speak_summary)
+        self.bm_btn = QPushButton(tr("🔖 تعليم الشريحة (B)"))
+        self.bm_btn.setCheckable(True)
+        self.bm_btn.clicked.connect(self.toggle_bookmark)
+        self.prev_bm_btn = QPushButton(tr("⏮ الشريحة المعلّمة السابقة (Shift+N)"))
+        self.prev_bm_btn.clicked.connect(self.jump_prev_bookmark)
+        self.next_bm_btn = QPushButton(tr("⏭ الشريحة المعلّمة التالية (N)"))
+        self.next_bm_btn.clicked.connect(self.jump_next_bookmark)
         self.help_btn = QPushButton(tr("❓ الاختصارات (F1)"))
         self.help_btn.clicked.connect(self.show_shortcuts)
 
-        btns.addWidget(self.whole_btn, 0, 0, 1, 2)
-        btns.addWidget(self.desc_btn, 1, 0)
-        btns.addWidget(self.play_btn, 1, 1)
-        btns.addWidget(self.stop_btn, 2, 0)
-        btns.addWidget(self.grid_btn, 2, 1)
-        btns.addWidget(self.jump_btn, 3, 0)
-        btns.addWidget(self.cmp_btn, 3, 1)
-        btns.addWidget(self.replay_btn, 4, 0)
-        btns.addWidget(self.help_btn, 4, 1)
+        btns.addWidget(self.whole_btn, 0, 0)
+        btns.addWidget(self.bm_btn, 0, 1)
+        btns.addWidget(self.prev_bm_btn, 1, 0)
+        btns.addWidget(self.next_bm_btn, 1, 1)
+        btns.addWidget(self.desc_btn, 2, 0)
+        btns.addWidget(self.play_btn, 2, 1)
+        btns.addWidget(self.stop_btn, 3, 0)
+        btns.addWidget(self.grid_btn, 3, 1)
+        btns.addWidget(self.jump_btn, 4, 0)
+        btns.addWidget(self.cmp_btn, 4, 1)
+        btns.addWidget(self.replay_btn, 5, 0)
+        btns.addWidget(self.help_btn, 5, 1)
         right.addLayout(btns)
         right.addStretch(1)
 
@@ -208,6 +219,9 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Left), self, lambda: self.move_region(0, 1 if is_arabic() else -1))
         QShortcut(QKeySequence(Qt.Key.Key_Right), self, lambda: self.move_region(0, -1 if is_arabic() else 1))
         QShortcut(QKeySequence("V"), self, self.toggle_whole_slice_mode)
+        QShortcut(QKeySequence("B"), self, self.toggle_bookmark)
+        QShortcut(QKeySequence("N"), self, self.jump_next_bookmark)
+        QShortcut(QKeySequence("Shift+N"), self, self.jump_prev_bookmark)
         QShortcut(QKeySequence("D"), self, self.speak_current_region)
         QShortcut(QKeySequence("P"), self, self.speaker.replay_or_toggle)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.speaker.stop)
@@ -272,7 +286,9 @@ class MainWindow(QMainWindow):
         self.region_row = self.steps // 2
         self.region_col = self.steps // 2
         self.whole_slice_mode = False
+        self.bookmarks.clear()
         self.whole_btn.setChecked(False)
+        self.bm_btn.setChecked(False)
         self.workspace.setVisible(True)
         self.patient_toggle.setChecked(False)
         self._refresh_view()
@@ -314,6 +330,7 @@ class MainWindow(QMainWindow):
         self.next_slice_btn.setEnabled(self.slice_idx < len(self.study.slices) - 1)
         self.grid_btn.setText(tr("🔎 تغيير حجم العدسة: {v0} (G)", v0=grid_level_label(self.grid_size)))
         self.whole_btn.setChecked(self.whole_slice_mode)
+        self.bm_btn.setChecked(self.slice_idx in self.bookmarks)
 
         if self.whole_slice_mode:
             self.region_lbl.setText(self.current_whole_slice)
@@ -335,6 +352,42 @@ class MainWindow(QMainWindow):
 
     def _toggle_patient(self, checked: bool) -> None:
         self.patient_lbl.setVisible(checked)
+
+    def toggle_bookmark(self) -> None:
+        if not self.study:
+            return
+        if self.slice_idx in self.bookmarks:
+            self.bookmarks.remove(self.slice_idx)
+            msg = tr("تمت إزالة العلامة من الشريحة {v0}.", v0=self.slice_idx + 1)
+        else:
+            self.bookmarks.add(self.slice_idx)
+            msg = tr("تمت إضافة علامة على الشريحة {v0}.", v0=self.slice_idx + 1)
+        self.bm_btn.setChecked(self.slice_idx in self.bookmarks)
+        self.status_lbl.setText(msg)
+        self.speaker.say(msg)
+
+    def _jump_bookmark(self, step: int) -> None:
+        if not self.study:
+            return
+        if not self.bookmarks:
+            msg = tr("لا توجد شرائح معلّمة بعد.")
+            self.status_lbl.setText(msg)
+            self.speaker.say(msg)
+            return
+        ordered = sorted(self.bookmarks)
+        if step > 0:
+            target = next((i for i in ordered if i > self.slice_idx), ordered[0])
+        else:
+            target = next((i for i in reversed(ordered) if i < self.slice_idx), ordered[-1])
+        self.slice_idx = target
+        self._refresh_view()
+        self.speak_active_description()
+
+    def jump_next_bookmark(self) -> None:
+        self._jump_bookmark(1)
+
+    def jump_prev_bookmark(self) -> None:
+        self._jump_bookmark(-1)
 
     def toggle_whole_slice_mode(self) -> None:
         if not self.study:
@@ -420,6 +473,9 @@ class MainWindow(QMainWindow):
         text = (
             "Ctrl+O: فتح ملف DICOM أو ZIP\n"
             "V: تبديل وضع وصف الشريحة كاملة\n"
+            "B: تعليم / إلغاء تعليم الشريحة الحالية\n"
+            "N: الانتقال للشريحة المعلّمة التالية\n"
+            "Shift+N: الانتقال للشريحة المعلّمة السابقة\n"
             "↑ ↓ ← →: تحريك عدسة الفحص وقراءة الموضع\n"
             "Page Up / Page Down: الشريحة السابقة / التالية\n"
             "Shift + Page Up / Page Down: القفز 10 شرائح للخلف أو للأمام\n"
@@ -436,6 +492,9 @@ class MainWindow(QMainWindow):
             if is_arabic()
             else "Ctrl+O: Open DICOM/ZIP\n"
             "V: Toggle Whole-Slice Overview\n"
+            "B: Bookmark / unbookmark current slice\n"
+            "N: Jump to next bookmarked slice\n"
+            "Shift+N: Jump to previous bookmarked slice\n"
             "Arrows: Slide Focus Lens & describe\n"
             "Page Up / Down: Previous / Next slice\n"
             "Shift + Page Up / Down: Jump 10 slices back or forward\n"
