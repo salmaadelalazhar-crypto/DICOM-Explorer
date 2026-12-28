@@ -12,7 +12,7 @@ import numpy as np
 if importlib.util.find_spec("pydicom") is None:
     sys.modules["pydicom"] = types.ModuleType("pydicom")
 
-from core.dicom_loader import SliceRecord, StudyData
+from core.dicom_loader import SliceRecord, StudyData, _extract_orientation_labels
 from core.region_analyzer import (
     _analyze_cluster,
     analyze_focus,
@@ -256,6 +256,50 @@ class ExplorerTests(unittest.TestCase):
         self.assertNotIn("شديدة الارتفاع", reg.description)
         self.assertNotIn("منتصف النطاق", ws)
         self.assertIn("المنتصف", ws)
+
+
+    def test_whole_slice_position_in_series_mm_not_in_focus(self):
+        slices = []
+        for idx in range(5):
+            arr = np.full((48, 48), 45.0, dtype=np.float32)
+            rec = _rec("CT", arr, num=idx + 1)
+            rec.position_key = (0, float(idx * 5.0), [idx + 1])  # 0, 5, 10, 15, 20 mm
+            slices.append(rec)
+        study = StudyData(slices=slices, series_count=1, series_names=["CT"], primary_modality="CT")
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            ws = describe_whole_slice(slices[1], study=study, slice_idx=1)
+            fg = analyze_focus(slices[1], 3, 2, 2, study=study, slice_idx=1)
+        self.assertIn("الثلث الأول", ws)
+        self.assertIn("5 ملم", ws)
+        self.assertIn("20 ملم", ws)
+        self.assertNotIn("الموقع ضمن السلسلة", fg.description)
+
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "en"}):
+            ws_en = describe_whole_slice(slices[1], study=study, slice_idx=1)
+        self.assertIn("first third", ws_en)
+        self.assertIn("5 mm", ws_en)
+
+
+    def test_patient_orientation_labels_only_in_whole_slice(self):
+        iop_ds = types.SimpleNamespace(ImageOrientationPatient=[1, 0, 0, 0, 1, 0], PatientOrientation=None)
+        po_ds = types.SimpleNamespace(ImageOrientationPatient=None, PatientOrientation=["L", "P"])
+        empty_ds = types.SimpleNamespace(ImageOrientationPatient=None, PatientOrientation=None)
+
+        self.assertEqual(_extract_orientation_labels(iop_ds), ("L", "P"))
+        self.assertEqual(_extract_orientation_labels(po_ds), ("L", "P"))
+        self.assertIsNone(_extract_orientation_labels(empty_ds))
+
+        rec = _rec("CT", np.full((48, 48), 45.0, dtype=np.float32))
+        rec.orientation_labels = ("L", "P")
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "ar"}):
+            ws = describe_whole_slice(rec, slice_idx=0)
+            fg = analyze_focus(rec, 3, 2, 2)
+        self.assertIn("اتجاه الصورة: اليمين = يسار المريض، الأسفل = خلف المريض.", ws)
+        self.assertNotIn("اتجاه الصورة", fg.description)
+
+        with patch.dict(os.environ, {"DICOM_EXPLORER_LANG": "en"}):
+            ws_en = describe_whole_slice(rec, slice_idx=0)
+        self.assertIn("Image orientation: right = patient left, bottom = patient posterior.", ws_en)
 
 
 if __name__ == "__main__":
