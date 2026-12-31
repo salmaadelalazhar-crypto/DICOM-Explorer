@@ -1,0 +1,113 @@
+name: Test DICOM Explorer EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_workflow:
+        description: 'Exact name of the build workflow'
+        required: false
+        default: 'Build DICOM Explorer EXE'
+      artifact_name:
+        description: 'Artifact name from the build workflow'
+        required: false
+        default: 'DICOMExplorer-Windows-x64'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  test-exe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Prepare output folder
+        run: New-Item -ItemType Directory -Force -Path 'app', 'test-results' | Out-Null
+
+      - name: Download latest successful build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BUILD_WF: ${{ inputs.build_workflow || 'Build DICOM Explorer EXE' }}
+          ART_NAME: ${{ inputs.artifact_name || 'DICOMExplorer-Windows-x64' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runJson = gh run list --repo "$env:REPO" --workflow "$env:BUILD_WF" --status success --limit 1 --json databaseId | ConvertFrom-Json
+          if (-not $runJson -or $runJson.Count -eq 0) {
+            throw "No successful run found for workflow: $env:BUILD_WF"
+          }
+          $runId = $runJson[0].databaseId
+          Write-Host "Downloading artifact '$env:ART_NAME' from run #$runId"
+          gh run download $runId --repo "$env:REPO" --name "$env:ART_NAME" --dir 'app'
+
+      - name: Locate EXE (no Python installed)
+        id: find_exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem -Path 'app' -Recurse -Filter 'DICOMExplorer.exe' | Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem -Path 'app' -Recurse | Select-Object -First 40 FullName
+            throw "Could not find 'DICOMExplorer.exe' inside downloaded artifact."
+          }
+          Write-Host "Found EXE: $($exe.FullName)"
+          "exe_path=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_dir=$($exe.DirectoryName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Launch EXE and capture English & Arabic screenshots
+        env:
+          EXE_PATH: ${{ steps.find_exe.outputs.exe_path }}
+          EXE_DIR: ${{ steps.find_exe.outputs.exe_dir }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+
+          function Capture-Screen([string]$outFile) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose()
+            $bmp.Dispose()
+          }
+
+          function Test-Launch([string]$tag, [string]$langCode) {
+            $report = @()
+            $env:DICOM_EXPLORER_LANG = $langCode
+            $report += "Language override: DICOM_EXPLORER_LANG=$langCode"
+            $proc = Start-Process -FilePath $env:EXE_PATH -WorkingDirectory $env:EXE_DIR -PassThru
+            Start-Sleep -Seconds 8
+            if ($proc.HasExited) {
+              $msg = "FAIL ($tag): EXE exited early with code $($proc.ExitCode)"
+              $report += $msg
+              $log = Join-Path $env:LOCALAPPDATA 'DICOMExplorer\startup.log'
+              if (Test-Path $log) {
+                $report += "--- startup.log ---"
+                $report += (Get-Content $log -Tail 80)
+              }
+              $report | Out-File "test-results/status_$tag.txt" -Encoding utf8
+              throw $msg
+            }
+            $shot = "test-results/screenshot_$tag.png"
+            Capture-Screen $shot
+            $report += "PASS ($tag): Alive after 8s, PID=$($proc.Id), title='$($proc.MainWindowTitle)'"
+            $report | Out-File "test-results/status_$tag.txt" -Encoding utf8
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+
+          Test-Launch 'en' 'en'
+          Test-Launch 'ar' 'ar'
+
+      - name: Upload collected test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DICOMExplorer-TestResults
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 14
